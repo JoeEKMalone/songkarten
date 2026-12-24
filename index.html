@@ -594,38 +594,63 @@ $('f').onsubmit=e=>{e.preventDefault();open(parseInt($('num').value,10))};
 $('rnd').onclick=()=>open(CARDS[Math.floor(Math.random()*CARDS.length)][0]);
 $('show').onclick=()=>$('answer').hidden=false;$('next').onclick=reset;
 
-// ---- Ultra-Modus: erst 1 s, dann 3 s ab der Songmitte, dann ab der Mitte weiter bis zum Ende ----
+// ---- Ultra-Modus: erst 1 s, dann 3 s weiter, dann weiter bis zum Ende (Start in der Songmitte) ----
 const STEPS=[1000,3000,0];
 function label(){
   $('ultra').textContent='Ultra-Modus: '+(ultra?'an':'aus');$('ultra').setAttribute('aria-pressed',ultra);
   $('play').disabled=busy;$('disc').classList.toggle('spin',playing);
-  $('play').textContent=busy?(playing?'Läuft …':'Lädt …'):playing?'Pause':stage===3?'Weiter':!ultra?'Abspielen':['1 Sekunde spielen','3 Sekunden spielen','Durchspielen'][stage];
+  $('play').textContent=busy?(playing?'Läuft …':'Lädt …'):playing?'Pause':stage===3?'Weiter':!ultra?'Abspielen':['1 Sekunde spielen','3 Sekunden weiter','Durchlaufen lassen'][stage];
 }
-function halt(){run++;busy=playing=false;if(ready)player.pause().catch(()=>{});label()}
+function halt(){run++;busy=playing=false;if(ready)quiet();label()}
 $('ultra').onclick=()=>{ultra=!ultra;store.set('ultra',ultra?'1':'0');halt();stage=0;label()};
 // iPhone: Ton braucht einen Fingertipp. Der erste Tipp nach dem Verbinden schaltet ihn frei, danach startet jedes Lied von selbst.
 document.addEventListener('click',()=>{if(ready&&!active){active=true;player.activateElement?.()}},true);
 $('play').onclick=()=>{if(busy)return;if(playing)return halt();player.activateElement?.();start()};
 async function start(){
   if(!ready||!card||busy)return;
-  const me=++run,resume=stage===3,ms=ultra&&!resume?STEPS[stage]:0;busy=true;say('');label();
+  const me=++run,ms=ultra&&stage<3?STEPS[stage]:0,first=stage===0;busy=true;say('');label();
   try{
-    if(resume)await player.resume();
-    else{
+    let from=null;
+    if(first){
       const t=await find(card);if(me!==run)return;
-      const from=ultra?Math.floor(t.ms/2):0;
+      from=ultra?Math.floor(t.ms/2):0;
       await api('/me/player/play?device_id='+encodeURIComponent(device),{method:'PUT',body:JSON.stringify({uris:[t.uri],position_ms:from})});
-      // Erst zählen, wenn der Song wirklich läuft
-      const end=Date.now()+8000;let pos=-1;
-      while(me===run){const st=await player.getCurrentState();if(st&&!st.paused&&st.position>from&&st.position<from+20000){pos=st.position;break}
-        if(Date.now()>end)throw Error('Spotify startet nicht. Tippe noch mal.');await new Promise(r=>setTimeout(r,30))}
-      if(me!==run)return void player.pause();
-      playing=true;label();
-      if(ms){await new Promise(r=>setTimeout(r,Math.max(0,ms-(pos-from))));if(me!==run)return;await player.pause();playing=false;stage++;return}
-    }
-    playing=true;stage=3;
-  }catch(e){if(me===run){playing=false;player.pause().catch(()=>{});say(e.message);$('links').hidden=$('hint').hidden=false}}
+    }else await player.resume(); // weiter an der Stelle, an der es gestoppt hat
+    const t0=await running(me,from);
+    if(me!==run)return void quiet();
+    playing=true;label();
+    if(ms){
+      await sleep(Math.max(0,ms-(Date.now()-t0)));if(me!==run)return;
+      await quiet();if(me!==run)return;playing=false;stage++;
+    }else stage=3;
+  }catch(e){if(me===run){playing=false;quiet();say(e.message);$('links').hidden=$('hint').hidden=false}}
   finally{if(me===run){busy=false;label()}}
+}
+const sleep=t=>new Promise(r=>setTimeout(r,t));
+// Wartet, bis der Song hörbar läuft, und gibt den Startzeitpunkt zurück
+async function running(me,from){
+  const end=Date.now()+10000;let seen=null,moved=false;
+  while(me===run){
+    const st=await player.getCurrentState(),now=Date.now();
+    if(st&&!st.paused&&!st.loading){
+      if(from!==null&&!moved&&Math.abs(st.position-from)>5000){moved=true;await player.seek(from);seen=null}
+      else if(!seen)seen={p:st.position,t:now};
+      else if(st.position!==seen.p||now-seen.t>400)return seen.t;
+    }else seen=null;
+    if(now>end)throw Error('Spotify startet nicht. Tippe noch mal.');
+    await sleep(40);
+  }
+}
+// Stoppt sicher: erst über den Player, und wenn er weiterläuft, zusätzlich über Spotify selbst
+async function quiet(){
+  const me=run;
+  await player.pause().catch(()=>{});
+  for(let i=0;i<4;i++){
+    await sleep(80);const st=await player.getCurrentState().catch(()=>null);
+    if(!st||st.paused||me!==run)return;
+    await api('/me/player/pause?device_id='+encodeURIComponent(device),{method:'PUT'}).catch(()=>{});
+    await player.pause().catch(()=>{});
+  }
 }
 // ---- Spotify: Anmeldung (PKCE, ohne Geheimschlüssel), Suche, Player ----
 const HOME=location.origin+location.pathname,AUTH='https://accounts.spotify.com/',cache=new Map();
