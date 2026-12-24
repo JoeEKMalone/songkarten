@@ -638,10 +638,14 @@ async function grant(o){
 }
 let fresh=null;
 const token=()=>tok&&Date.now()<tok.x?Promise.resolve(tok.a):fresh??=grant({grant_type:'refresh_token',refresh_token:tok?.r||''}).finally(()=>fresh=null);
-async function api(p,o={}){
+async function api(p,o={},n=0){
   const r=await fetch('https://api.spotify.com/v1'+p,{...o,headers:{Authorization:'Bearer '+await token(),'Content-Type':'application/json'}});
   if(r.ok)return r.status===204?null:r.json().catch(()=>null);
-  throw Error(r.status===403?'Spotify erlaubt das nicht. Hast du Premium, und ist dein Konto in der Spotify-App eingetragen?':r.status===429?'Zu viele Anfragen an Spotify. Warte kurz.':'Spotify-Fehler '+r.status+'. Versuch es noch mal.');
+  // Der Player ist direkt nach dem Verbinden manchmal noch nicht bei Spotify gemeldet
+  if([404,500,502,503].includes(r.status)&&n<4){await new Promise(f=>setTimeout(f,700));return api(p,o,n+1)}
+  const why=await r.text().then(x=>{try{const e=JSON.parse(x).error;return [e.reason,e.message].filter(Boolean).join(': ')}catch{return x.slice(0,120)}}).catch(()=>'');
+  const info=` [${r.status} ${p.split('?')[0]} ${why}]`;
+  throw Error((r.status===403?'Spotify erlaubt das nicht. Hast du Premium, und ist dein Konto in der Spotify-App eingetragen?':r.status===429?'Zu viele Anfragen an Spotify. Warte kurz.':'Spotify-Fehler. Versuch es noch mal.')+info);
 }
 async function find(c){
   if(cache.has(c[0]))return cache.get(c[0]);
