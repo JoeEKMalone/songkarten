@@ -31,6 +31,7 @@ input[type=text]{flex:1;font:16px Outfit,sans-serif;min-height:52px;padding:0 14
 <div class="stage"><svg id="disc" viewBox="0 0 100 100" aria-hidden="true"><circle cx="50" cy="50" r="50" fill="#120b20"/><g fill="none" stroke="#46355f" stroke-width=".6"><circle cx="50" cy="50" r="45"/><circle cx="50" cy="50" r="40"/><circle cx="50" cy="50" r="35"/><circle cx="50" cy="50" r="30"/><circle cx="50" cy="50" r="25"/></g><path d="M50 50 18 12A50 50 0 0 1 34 3Z" fill="#fff" opacity=".13"/><circle cx="50" cy="50" r="18" fill="#d81e4a"/><path d="M50 32a18 18 0 0 1 18 18H50Z" fill="#ffd23f"/><circle cx="50" cy="50" r="2.5" fill="#120b20"/></svg>
 <video id="cam" playsinline muted hidden></video></div>
 <p id="msg" role="status"></p>
+<button class="main" id="login">Mit Spotify anmelden</button>
 <button id="ultra" aria-pressed="false">Ultra-Modus: aus</button>
 <section id="scan" style="display:grid;gap:12px">
 <button class="main" id="start">Kamera starten</button>
@@ -42,8 +43,8 @@ input[type=text]{flex:1;font:16px Outfit,sans-serif;min-height:52px;padding:0 14
 <form id="sf"><input type="text" id="cid" placeholder="Client ID" aria-label="Spotify Client ID" autocomplete="off" autocapitalize="off" spellcheck="false"><button>Mit Spotify anmelden</button></form></details></section>
 <section id="song" hidden style="display:grid;gap:12px">
 <button class="main" id="play" hidden>Abspielen</button>
-<div id="links" class="two"><a class="btn" id="ly" target="_blank" rel="noopener">YouTube</a><a class="btn" id="ls" target="_blank" rel="noopener">Spotify</a></div>
-<small id="hint">Achtung: YouTube und Spotify zeigen dort den Titel. Am besten schaut nur eine Person aufs Handy.</small>
+<div id="links" hidden><a class="btn" id="ly" target="_blank" rel="noopener">Notlösung: auf YouTube öffnen</a></div>
+<small id="hint" hidden>Achtung: YouTube zeigt den Titel.</small>
 <button id="show">Auflösen</button><div id="answer" hidden><b id="y"></b><strong id="t"></strong><br><span id="a"></span></div>
 <button id="next">Nächste Karte</button></section>
 <small>Set: Platinum Edition, 500 Karten. Songliste: songseeker-hitster-playlists von Andreas Gruber (MIT-Lizenz). Inoffizieller Test.</small>
@@ -554,7 +555,7 @@ const CARDS=[
 [500, "Should I Stay or Should I Go", "The Clash", 1982, "xMaE6toi4mk", "GBARL1200670"]
 ];
 const SET='aaaa0054',$=i=>document.getElementById(i),by=new Map(CARDS.map(c=>[c[0],c]));
-let card=null,stream=null,player=null,device='',ready=false,playing=false,busy=false,run=0,stage=0,track=null;
+let card=null,stream=null,player=null,device='',ready=false,playing=false,busy=false,run=0,stage=0,active=false,failed=false;
 const store={get(k){try{return localStorage.getItem(k)}catch{return null}},set(k,v){try{localStorage.setItem(k,v)}catch{}}};
 let ultra=store.get('ultra')==='1';
 const say=t=>$('msg').textContent=t;
@@ -571,8 +572,7 @@ function open(n,shown){
   stop();say('');card=c;$('head').textContent='Karte '+n;$('scan').hidden=true;$('song').hidden=false;
   $('answer').hidden=!shown;$('y').textContent=c[3];$('t').textContent=c[1];$('a').textContent=c[2];
   $('ly').href='https://www.youtube.com/watch?v='+c[4]+(c[6]?'&t='+c[6]:'');
-  $('ls').href='https://open.spotify.com/search/'+encodeURIComponent('isrc:'+c[5]);
-  stage=0;track=null;label();if(ready)find(c).catch(()=>{});
+  stage=0;$('links').hidden=$('hint').hidden=true;label();if(ready)start();else say(tok?'Spotify verbindet noch. Das Lied startet gleich.':'Melde dich zuerst bei Spotify an. Dann startet das Lied von selbst.');
 }
 function reset(){halt();card=null;$('head').textContent='Karte scannen';$('scan').hidden=false;$('song').hidden=true;$('num').value='';say('')}
 function decode(src,w,h){
@@ -603,10 +603,11 @@ function label(){
 }
 function halt(){run++;busy=playing=false;if(ready)player.pause().catch(()=>{});label()}
 $('ultra').onclick=()=>{ultra=!ultra;store.set('ultra',ultra?'1':'0');halt();stage=0;label()};
-$('play').onclick=async()=>{
+// iPhone: Ton braucht einen Fingertipp. Der erste Tipp nach dem Verbinden schaltet ihn frei, danach startet jedes Lied von selbst.
+document.addEventListener('click',()=>{if(ready&&!active){active=true;player.activateElement?.()}},true);
+$('play').onclick=()=>{if(busy)return;if(playing)return halt();player.activateElement?.();start()};
+async function start(){
   if(!ready||!card||busy)return;
-  player.activateElement?.(); // iPhone: Ton braucht einen Fingertipp
-  if(playing)return halt();
   const me=++run,resume=stage===3,ms=ultra&&!resume?STEPS[stage]:0;busy=true;say('');label();
   try{
     if(resume)await player.resume();
@@ -625,7 +626,7 @@ $('play').onclick=async()=>{
     playing=true;stage=3;
   }catch(e){if(me===run){playing=false;player.pause().catch(()=>{});say(e.message);$('links').hidden=$('hint').hidden=false}}
   finally{if(me===run){busy=false;label()}}
-};
+}
 // ---- Spotify: Anmeldung (PKCE, ohne Geheimschlüssel), Suche, Player ----
 const HOME=location.origin+location.pathname,AUTH='https://accounts.spotify.com/',cache=new Map();
 let tok=null;try{tok=JSON.parse(store.get('sp'))}catch{}
@@ -651,27 +652,32 @@ async function find(c){
   throw Error('Diesen Song finde ich nicht auf Spotify. Nimm den YouTube-Link.');
 }
 $('uri').textContent=HOME;$('cid').value=store.get('cid')||'c27b82d41b86442cbca544a22b7bf422';
-$('sf').onsubmit=async e=>{e.preventDefault();const id=$('cid').value.trim();if(!/^[0-9a-f]{32}$/i.test(id))return say('Die Client ID hat 32 Zeichen. Bitte prüfen.');
+$('sf').onsubmit=e=>{e.preventDefault();login()};$('login').onclick=()=>login();
+function conn(){$('login').hidden=ready;$('login').disabled=!!tok&&!failed;$('login').textContent=failed?'Neu mit Spotify verbinden':tok?'Spotify verbindet …':'Mit Spotify anmelden'}
+function broke(t){failed=true;ready=false;$('play').hidden=true;halt();conn();say(t);if(card)$('links').hidden=$('hint').hidden=false}
+async function login(){const id=$('cid').value.trim();if(!/^[0-9a-f]{32}$/i.test(id))return say('Die Client ID hat 32 Zeichen. Bitte prüfen.');
   const v=b64(crypto.getRandomValues(new Uint8Array(48))),st=b64(crypto.getRandomValues(new Uint8Array(12)));
-  store.set('cid',id);store.set('ver',v);store.set('st',st);
-  location.href=AUTH+'authorize?'+new URLSearchParams({client_id:id,response_type:'code',redirect_uri:HOME,state:st,scope:'streaming user-read-email user-read-private user-modify-playback-state user-read-playback-state',code_challenge_method:'S256',code_challenge:b64(await crypto.subtle.digest('SHA-256',new TextEncoder().encode(v)))})};
+  store.set('cid',id);store.set('pend',card?card[0]:'');store.set('ver',v);store.set('st',st);
+  location.href=AUTH+'authorize?'+new URLSearchParams({client_id:id,response_type:'code',redirect_uri:HOME,state:st,scope:'streaming user-read-email user-read-private user-modify-playback-state user-read-playback-state',code_challenge_method:'S256',code_challenge:b64(await crypto.subtle.digest('SHA-256',new TextEncoder().encode(v)))})}
 window.onSpotifyWebPlaybackSDKReady=()=>{
   player=new Spotify.Player({name:'Songkarten',volume:1,getOAuthToken:cb=>token().then(cb,e=>say(e.message))});
-  player.addListener('ready',({device_id})=>{device=device_id;ready=true;$('sum').textContent='Spotify ist verbunden';$('setup').open=false;$('play').hidden=false;$('links').hidden=$('hint').hidden=true;if(card)find(card).catch(()=>{});label()});
-  player.addListener('not_ready',()=>{ready=false;say('Spotify ist getrennt. Lade die Seite neu.')});
+  player.addListener('ready',({device_id})=>{device=device_id;ready=true;failed=false;conn();$('sum').textContent='Spotify ist verbunden';$('setup').open=false;$('play').hidden=false;$('links').hidden=$('hint').hidden=true;say('');label();const n=+store.get('pend');store.set('pend','');if(card)start();else if(n)open(n)});
+  player.addListener('not_ready',()=>broke('Spotify ist getrennt. Verbinde neu.'));
   player.addListener('player_state_changed',s=>{if(s?.paused&&playing&&!busy){playing=false;label()}});
-  for(const [k,t] of [['initialization_error','Dieser Browser kann Spotify nicht abspielen.'],['authentication_error','Bitte neu bei Spotify anmelden.'],['account_error','Dafür brauchst du Spotify Premium.']])player.addListener(k,()=>say(t));
-  player.connect();
+  for(const [k,t] of [['initialization_error','Dieser Browser kann Spotify nicht abspielen.'],['authentication_error','Bitte neu bei Spotify anmelden.'],['account_error','Dafür brauchst du Spotify Premium.']])player.addListener(k,e=>broke(t+(e?.message?' ('+e.message+')':'')));
+  player.addListener('autoplay_failed',()=>{run++;busy=playing=false;label();say('Dein Handy blockiert den Start. Tippe einmal auf den roten Knopf, danach geht es von selbst.')});
+  player.connect().then(ok=>{if(!ok)broke('Spotify konnte sich nicht verbinden.')});
 };
 (async()=>{
   const q=new URLSearchParams(location.search);
   if(q.has('code')||q.has('error')){
     history.replaceState(null,'',HOME);
     if(!q.has('code')||q.get('state')!==store.get('st'))return say('Spotify-Anmeldung abgebrochen.');
-    try{await grant({grant_type:'authorization_code',code:q.get('code'),redirect_uri:HOME,code_verifier:store.get('ver')||''})}catch(e){return say(e.message)}
+    try{await grant({grant_type:'authorization_code',code:q.get('code'),redirect_uri:HOME,code_verifier:store.get('ver')||''})}catch(e){conn();return say(e.message)}
   }
-  if(!tok)return void($('setup').open=true);
-  const s=document.createElement('script');s.src='https://sdk.scdn.co/spotify-player.js';s.onerror=()=>say('Der Spotify-Player lädt hier nicht.');document.head.append(s);
+  conn();if(!tok)return;
+  setTimeout(()=>{if(!ready&&!failed)broke('Spotify antwortet nicht. Verbinde neu oder lade die Seite neu.')},20000);
+  const s=document.createElement('script');s.src='https://sdk.scdn.co/spotify-player.js';s.onerror=()=>broke('Der Spotify-Player lädt hier nicht.');document.head.append(s);
 })();
 label();
 }</script></body></html>
